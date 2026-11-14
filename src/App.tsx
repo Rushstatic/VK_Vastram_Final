@@ -861,7 +861,7 @@ export default function App() {
       {/* 3. Main Dynamic Content View */}
       <main
         key={currentPage.type + ('category' in currentPage ? String(currentPage.category) : '') + ('slug' in currentPage ? String(currentPage.slug) : '')}
-        className="flex-1 animate-page-enter"
+        className="flex-1 animate-page-enter" data-page={currentPage.type}
       >
         {currentPage.type === 'track-order' && <TrackOrderPage />}
 
@@ -1098,6 +1098,9 @@ export default function App() {
             onAddToCart={handleAddToCart}
             onBuyNow={handleBuyNow}
           />
+        )}
+        {currentPage.type === 'product' && (
+          <ReviewsShowcase variant="grid" productSlug={currentPage.slug} onNavigate={handleNavigate} />
         )}
 
         {currentPage.type === 'sale' && (

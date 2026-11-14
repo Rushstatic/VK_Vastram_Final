@@ -3599,33 +3599,7 @@ const orderPayload = {
   // PUBLIC STORE REVIEWS (simple link, no restrictions). Anyone can leave a review.
   // Spam controls: rate limit per IP, a hidden field that bots fill in, length limits and image checks.
   // ---------------------------------------------------------------------------
-  // Use the same resolved URL as the Supabase client (SUPABASE_URL or VITE_SUPABASE_URL).
-  // This keeps photo URL validation correct on deployments that only define VITE_SUPABASE_URL.
-  const storePhotoPrefix = () => `${String(SUPABASE_URL || '').replace(/\/+$/, '')}/storage/v1/object/public/store-assets/reviews/store/`;
-
-  const logStoreReviewDbError = (stage: string, error: any) => {
-    // Do not log customer names, review text, photo URLs or request bodies.
-    console.error(`[store-reviews] ${stage} failed`, {
-      code: String(error?.code || 'unknown'),
-      message: String(error?.message || 'Unknown database error').slice(0, 500),
-      details: String(error?.details || '').slice(0, 300),
-      hint: String(error?.hint || '').slice(0, 300),
-    });
-  };
-
-  const storeReviewDatabaseError = (error: any): { status: number; message: string } => {
-    const code = String(error?.code || '');
-    if (code === '42P01' || code === 'PGRST205') {
-      return { status: 503, message: 'Public reviews are temporarily unavailable because the review database is not set up. Please try again later.' };
-    }
-    if (code === '42501') {
-      return { status: 503, message: 'Public reviews are temporarily unavailable because database permissions need attention. Please try again later.' };
-    }
-    if (code === '23514' || code === '23502' || code === '22P02') {
-      return { status: 400, message: 'Please check your rating and review details, then try again.' };
-    }
-    return { status: 500, message: 'Could not save your review. Please try again.' };
-  };
+  const storePhotoPrefix = () => `${String(process.env.SUPABASE_URL || '').replace(/\/+$/, '')}/storage/v1/object/public/store-assets/reviews/store/`;
 
   app.post('/api/store-reviews/photo', async (req: Request, res: Response) => {
     try {
@@ -3640,15 +3614,11 @@ const orderPayload = {
       const extension = contentType === 'image/jpeg' ? 'jpg' : contentType === 'image/png' ? 'png' : 'webp';
       const objectPath = `reviews/store/${crypto.randomUUID()}.${extension}`;
       const { error: uploadError } = await db.storage.from('store-assets').upload(objectPath, buffer, { contentType, upsert: false });
-      if (uploadError) {
-        logStoreReviewDbError('photo upload', uploadError);
-        res.status(500).json({ success: false, error: 'Could not store the photo. Please try again.' });
-        return;
-      }
+      if (uploadError) { res.status(500).json({ success: false, error: 'Could not store the photo. Please try again.' }); return; }
       const { data: publicData } = db.storage.from('store-assets').getPublicUrl(objectPath);
       res.json({ success: true, url: publicData.publicUrl });
-    } catch (error) {
-      logStoreReviewDbError('photo upload exception', error);
+    } catch {
+      console.error('[store-reviews] photo upload failed');
       res.status(500).json({ success: false, error: 'Photo upload failed. Please try again.' });
     }
   });
@@ -3669,28 +3639,18 @@ const orderPayload = {
         .map((url: unknown) => String(url || ''))
         .filter((url: string) => url.startsWith(prefix) && url.length < 500)
         .slice(0, 3);
-      const { error } = await db.from('store_reviews').insert({
-        customer_name: name,
-        rating,
-        feedback,
-        photo_urls: photos,
-        status: 'approved',
-      });
-      if (error) {
-        logStoreReviewDbError('submit', error);
-        const failure = storeReviewDatabaseError(error);
-        res.status(failure.status).json({ success: false, error: failure.message });
-        return;
-      }
+      const { error } = await db.from('store_reviews').insert({ customer_name: name, rating, feedback, photo_urls: photos, status: 'approved' });
+      if (error) throw error;
       res.json({ success: true, message: 'Thank you. Your review has been published.' });
-    } catch (error) {
-      logStoreReviewDbError('submit exception', error);
+    } catch {
+      console.error('[store-reviews] submit failed');
       res.status(500).json({ success: false, error: 'Could not save your review. Please try again.' });
     }
   });
 
   // Homepage showcase: one card per reviewed order (the same feedback is never repeated per product).
-  app.get('/api/reviews/showcase', async (_req: Request, res: Response) => {
+  app.get('/api/reviews/showcase', async (req: Request, res: Response) => {
+    const productFilter = typeof req.query.product === 'string' ? req.query.product.trim().slice(0, 120) : '';
     try {
       if (!db) { res.json({ success: true, items: [], stats: { average: 0, count: 0 } }); return; }
       const { data: orderReviews, error } = await db
@@ -3747,7 +3707,7 @@ const orderPayload = {
           createdAt: r.created_at,
           photos: Array.isArray(r.photo_urls) ? r.photo_urls.slice(0, 3) : [],
         };
-      }).filter((item: any) => item.feedback && item.products.length > 0);
+      }).filter((item: any) => item.feedback && item.products.length > 0 && (!productFilter || item.products.some((p: any) => p.slug === productFilter)));
 
       // Store reviews (public link) appear alongside order reviews. They are not labelled as verified purchases.
       const { data: storeRows } = await db.from('store_reviews').select('customer_name,rating,feedback,photo_urls,created_at,id').eq('status', 'approved').order('created_at', { ascending: false }).limit(12);
@@ -3766,7 +3726,7 @@ const orderPayload = {
       const storeRatings = (storeRows || []).map((r: any) => Number(r.rating)).filter((n: number) => n >= 1 && n <= 5);
       const allRatings = [...orderRatings, ...storeRatings];
       const combinedAverage = allRatings.length ? Math.round((allRatings.reduce((a, b) => a + b, 0) / allRatings.length) * 10) / 10 : 0;
-      const merged = [...items.map((i: any) => ({ ...i, verified: true })), ...storeItems]
+      const merged = [...items.map((i: any) => ({ ...i, verified: true })), ...(productFilter ? [] : storeItems)]
         .sort((a: any, b: any) => String(b.createdAt || '').localeCompare(String(a.createdAt || '')))
         .slice(0, 12);
 

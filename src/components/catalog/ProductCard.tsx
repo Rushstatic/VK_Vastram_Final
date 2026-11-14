@@ -151,7 +151,7 @@ export const ProductCard: React.FC<ProductCardProps> = ({
 
   return (
     <div
-      className="group relative flex flex-col bg-transparent text-left cursor-pointer"
+      className="vk-card group relative flex flex-col rounded-2xl bg-[#FAF8F5] p-2 sm:p-2.5 text-left cursor-pointer"
       onMouseEnter={() => setIsHovered(true)}
       onMouseLeave={() => setIsHovered(false)}
       onClick={handleCardClick}
@@ -166,7 +166,7 @@ export const ProductCard: React.FC<ProductCardProps> = ({
         onMouseMove={handleTiltMove}
         onMouseLeave={resetTilt}
         style={{ transform: 'perspective(900px) rotateX(var(--vk-tilt-x, 0deg)) rotateY(var(--vk-tilt-y, 0deg))' }}
-        className="relative overflow-hidden bg-[#F4EFE6] rounded-xs transition-transform duration-200 ease-out [transform-style:preserve-3d] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#B88E3E]">
+        className="vk-card-media relative overflow-hidden bg-[#F4EFE6] rounded-xl transition-transform duration-200 ease-out [transform-style:preserve-3d] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#B88E3E]">
         <ImageContainer
           src={displayImage}
           alt={product.name}

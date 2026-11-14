@@ -340,3 +340,17 @@ Resumable via migration-state/state.json. Originals are never deleted. Database 
 - Homepage cards: customer photo, otherwise the VK VASTRAM logo (no product photos). Store reviews have no product chip and
   no "Verified purchase" label. Order reviews keep both.
 - To hide a review: set its status to 'hidden' in the Supabase table editor (store_reviews). An admin screen for this is not built yet.
+
+---
+# Review cards: layout, continuous slide, per-page variant (Nov 14)
+- Cards: rounded corners, soft shadow, hover lift, equal heights. Order: photo (or VK logo), stars, remark, product chip, name, date, verified tick.
+- Homepage: continuous slow slide (about 35 px per second). Pauses on hover, touch and focus. Off for reduced-motion users.
+- Product page: grid of that product's reviews (GET /api/reviews/showcase?product=<slug>). Store reviews appear only on the homepage.
+- Pass variant="marquee" | "grid" to ReviewsShowcase to choose the effect per page.
+
+---
+# Site-wide card style (Nov 15)
+- Shared card system in index.css: rounded corners (1.25rem), soft shadow, lift on hover, gentle photo zoom.
+  Applied to product cards (collections, homepage rows, wishlist, related items), homepage category tiles and budget cards.
+- Page effects: the page container carries data-page; product pages use a calmer lift and shadow. Reduced-motion users get no motion.
+- Review cards use the same style language.

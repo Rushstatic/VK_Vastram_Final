@@ -64,7 +64,7 @@ export const CategoryShowcase: React.FC<CategoryShowcaseProps> = ({
             <ScrollReveal delay={index * 100} duration={650} distance={20}>
               <div
                 onClick={() => onNavigate({ type: 'collection', category: cat.category })}
-                className="group relative flex h-full flex-col bg-[#F4EFE6] rounded-xs overflow-hidden cursor-pointer border border-[#1C1917]/10 transition-all duration-300 hover:border-[#1C1917]/30"
+                className="vk-card group relative flex h-full flex-col bg-[#F4EFE6] rounded-2xl overflow-hidden cursor-pointer transition-all duration-300 hover:border-[#1C1917]/30"
               >
                 {/* Image Box */}
                 <div className="relative aspect-[3/4] w-full overflow-hidden bg-[#EFE9DC]">

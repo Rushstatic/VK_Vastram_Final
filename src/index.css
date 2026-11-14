@@ -444,3 +444,55 @@
 @media (prefers-reduced-motion: reduce) {
   .vk-cta-blink { animation: none; box-shadow: 0 0 0 1px rgba(184, 142, 62, 0.7); }
 }
+
+/* ---------- Shared card system: rounded edges, soft shadow, calm motion ---------- */
+.vk-card {
+  border-radius: 1.25rem;
+  box-shadow: 0 2px 12px rgba(28, 25, 23, 0.08);
+  transition: transform 0.35s ease, box-shadow 0.35s ease;
+}
+.vk-card:hover,
+.vk-card:focus-within {
+  transform: translateY(-4px);
+  box-shadow: 0 20px 40px -18px rgba(120, 40, 31, 0.38);
+}
+.vk-card .vk-card-media {
+  border-radius: 1rem;
+  overflow: hidden;
+}
+.vk-card .vk-card-media img {
+  transition: transform 0.6s ease;
+}
+.vk-card:hover .vk-card-media img {
+  transform: scale(1.03);
+}
+/* Quieter variant for related items and secondary lists. */
+.vk-card--soft {
+  box-shadow: 0 1px 6px rgba(28, 25, 23, 0.06);
+}
+.vk-card--soft:hover {
+  transform: translateY(-2px);
+  box-shadow: 0 12px 26px -16px rgba(120, 40, 31, 0.28);
+}
+@media (prefers-reduced-motion: reduce) {
+  .vk-card,
+  .vk-card .vk-card-media img {
+    transition: none;
+  }
+  .vk-card:hover,
+  .vk-card:focus-within,
+  .vk-card:hover .vk-card-media img {
+    transform: none;
+  }
+}
+
+/* Effects by page relevance: the homepage and collections keep the full lift; product pages use a calmer card
+   so the photo and details stay the focus. */
+[data-page="product"] .vk-card:hover,
+[data-page="product"] .vk-card:focus-within {
+  transform: translateY(-2px);
+  box-shadow: 0 12px 26px -16px rgba(120, 40, 31, 0.28);
+}
+[data-page="product"] .vk-card .vk-card-media img {
+  transition: transform 0.4s ease;
+}

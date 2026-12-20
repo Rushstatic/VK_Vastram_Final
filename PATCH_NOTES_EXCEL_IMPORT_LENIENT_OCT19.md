@@ -354,3 +354,9 @@ Resumable via migration-state/state.json. Originals are never deleted. Database 
   Applied to product cards (collections, homepage rows, wishlist, related items), homepage category tiles and budget cards.
 - Page effects: the page container carries data-page; product pages use a calmer lift and shadow. Reduced-motion users get no motion.
 - Review cards use the same style language.
+
+---
+# Stock card fix and button refresh (Nov 16)
+- Product card showed "Sold out" for the whole card when the currently selected colour had no stock. Now the card is sold out
+  only when the whole product has no stock. If the selected colour is out, the card switches to an in-stock colour.
+- Shared buttons: pill shape and a soft gold glow on hover (components/ui/Button.tsx).

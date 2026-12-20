@@ -89,10 +89,24 @@ export const ProductCard: React.FC<ProductCardProps> = ({
     ? (activeVariant.availableQuantity ?? activeVariant.stockQuantity)
     : (product.stockQuantity ?? 0);
 
-  const isSoldOut =
-    (!activeVariant && product.inStock === false) ||
-    (activeVariant ? activeVariant.isActive === false : false) ||
-    activeStock <= 0;
+  // The product is sold out only when NO colour/size is available. One colour running out must not
+  // mark the whole card as sold out; that colour is shown as unavailable instead (see below).
+  const productTotalStock = product.stockQuantity ?? 0;
+  const isSoldOut = product.inStock === false || productTotalStock <= 0;
+
+  // The selected colour is out of stock while others are available: move the card to an in-stock colour.
+  const inStockColorIndex = React.useMemo(() => {
+    if (!product.variants || product.variants.length === 0) return -1;
+    return colors.findIndex((col) => {
+      const v = product.variants?.find((x) => x.color && x.color.toLowerCase() === col.toLowerCase());
+      return v ? v.isActive !== false && (v.availableQuantity ?? v.stockQuantity) > 0 : false;
+    });
+  }, [colors, product.variants]);
+  React.useEffect(() => {
+    if (activeVariant && activeStock <= 0 && inStockColorIndex >= 0 && inStockColorIndex !== selectedColorIndex) {
+      setSelectedColorIndex(inStockColorIndex);
+    }
+  }, [activeVariant, activeStock, inStockColorIndex, selectedColorIndex]);
 
   const handleAddToCart = (e: React.MouseEvent) => {
     e.stopPropagation();

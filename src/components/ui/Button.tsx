@@ -26,14 +26,14 @@ export const Button: React.FC<ButtonProps> = ({
     'inline-flex items-center justify-center font-medium transition-all duration-200 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#B88E3E] focus-visible:ring-offset-2 disabled:opacity-50 disabled:pointer-events-none cursor-pointer select-none tracking-normal whitespace-nowrap active:scale-[0.98]';
 
   const sizeStyles = {
-    sm: 'text-xs px-3.5 py-2 rounded-sm gap-1.5 min-h-[36px]',
-    md: 'text-sm px-5 py-2.5 rounded-sm gap-2 min-h-[44px]',
-    lg: 'text-base px-7 py-3.5 rounded-sm gap-2.5 min-h-[50px]',
+    sm: 'text-xs px-3.5 py-2 rounded-full gap-1.5 min-h-[36px]',
+    md: 'text-sm px-5 py-2.5 rounded-full gap-2 min-h-[44px]',
+    lg: 'text-base px-7 py-3.5 rounded-full gap-2.5 min-h-[50px]',
   }[size];
 
   const variantStyles = {
     primary:
-      'bg-[#1C1917] text-[#FAF8F5] hover:bg-[#2E2926] active:bg-[#110F0E] shadow-sm',
+      'bg-[#1C1917] text-[#FAF8F5] hover:bg-[#2E2926] hover:shadow-[0_10px_24px_-12px_rgba(184,142,62,0.9)] active:bg-[#110F0E] shadow-sm transition-shadow',
     secondary:
       'bg-transparent text-[#1C1917] border border-[#1C1917]/25 hover:border-[#1C1917] hover:bg-[#FAF8F5]',
     outline:

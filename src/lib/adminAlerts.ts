@@ -57,6 +57,12 @@ export function ensureAdminAppInstallTags(): void {
     meta.content = 'yes';
     return meta;
   });
+  add('meta[name="mobile-web-app-capable"]', () => {
+    const meta = document.createElement('meta');
+    meta.name = 'mobile-web-app-capable';
+    meta.content = 'yes';
+    return meta;
+  });
   add('meta[name="apple-mobile-web-app-title"]', () => {
     const meta = document.createElement('meta');
     meta.name = 'apple-mobile-web-app-title';

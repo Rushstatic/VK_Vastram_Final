@@ -372,3 +372,11 @@ Resumable via migration-state/state.json. Originals are never deleted. Database 
 - Not in phase 1: discounts at the counter, offline mode, invoice PDF attachment, daily totals by payment method.
 - Migration 20261117000001_counter_sales.sql adds sales_channel, created_by_staff, counter_qr_id, counter_qr_image_url.
 - Needs: SITE_URL, BILL_SECRET (optional, recommended), Razorpay QR enabled on the account.
+
+---
+# Counter bill fixes (Nov 19)
+- Razorpay QR failure (502): the order is now cancelled at once (stock released) and the message shows Razorpay's reason.
+  Common causes: QR payments not enabled on the Razorpay account, or a test/live key mismatch.
+- Bill link is always a full URL (uses SITE_URL, or the request host if SITE_URL is missing).
+- If an email was given, the bill is emailed with the link and QR (Resend). Paid confirmation still uses the existing customer email.
+- Admin screen shows whether the bill was emailed.

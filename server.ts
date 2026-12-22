@@ -227,6 +227,45 @@ async function dispatchOrderStatusEmail(orderId: string, status: string): Promis
   }
 }
 
+/** Emails a counter bill with its link and QR when the customer gave an email. Never blocks the sale. */
+async function sendCounterBillEmail(orderId: string, billUrl: string, qrImageUrl: string | null): Promise<boolean> {
+  if (!db || !process.env.RESEND_API_KEY || !process.env.RESEND_FROM_EMAIL) return false;
+  try {
+    const { data: order } = await db
+      .from('orders')
+      .select('order_number,customer_name,customer_email,total_amount,tax_amount,discount_amount')
+      .eq('id', orderId)
+      .maybeSingle();
+    if (!order?.customer_email) return false;
+    const { data: lines } = await db.from('order_items').select('product_name_snapshot,quantity,total_amount').eq('order_id', orderId);
+    const esc = (v: unknown) => String(v ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c] || c));
+    const money = (n: unknown) => `₹${Number(n || 0).toLocaleString('en-IN')}`;
+    const rows = (lines || []).map((l: any) =>
+      `<tr><td style="padding:8px 0;border-bottom:1px solid #ece6da">${esc(l.product_name_snapshot)} × ${Number(l.quantity || 1)}</td><td style="padding:8px 0;border-bottom:1px solid #ece6da;text-align:right">${money(l.total_amount)}</td></tr>`
+    ).join('');
+    const html = `<div style="max-width:600px;margin:0 auto;background:#faf8f5;padding:28px;font-family:Georgia,'Times New Roman',serif;color:#1c1917">
+      <p style="margin:0;letter-spacing:5px;color:#b88e3e;font-size:11px;text-align:center">VK VASTRAM</p>
+      <h1 style="font-weight:400;font-size:24px;text-align:center;margin:10px 0 18px">Your bill is ready</h1>
+      <p>Dear ${esc(order.customer_name || 'customer')},</p>
+      <p>Thank you for shopping with us. Your bill <strong>${esc(order.order_number)}</strong> is below.</p>
+      <table style="width:100%;border-collapse:collapse;font-size:14px">${rows}</table>
+      <p style="text-align:right;margin:12px 0 0;font-size:16px"><strong>Total ${money(order.total_amount)}</strong> <span style="color:#57534e;font-size:12px">(GST included)</span></p>
+      <p style="text-align:center;margin:26px 0 8px"><a href="${esc(billUrl)}" style="display:inline-block;background:#78281f;color:#faf8f5;text-decoration:none;padding:14px 28px;border-radius:999px;font-size:13px;letter-spacing:1px">View bill and pay</a></p>
+      ${qrImageUrl ? `<p style="text-align:center;margin:18px 0 0;font-size:13px">Or scan this UPI QR with any app:</p><p style="text-align:center"><img src="${esc(qrImageUrl)}" alt="UPI QR" width="220" height="220" style="border-radius:12px" /></p>` : ''}
+      <p style="margin-top:26px;font-size:12px;color:#78716c;text-align:center">Questions? Reply to this email. We are happy to help.</p>
+    </div>`;
+    const response = await fetch('https://api.resend.com/emails', {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${process.env.RESEND_API_KEY}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ from: process.env.RESEND_FROM_EMAIL, to: [order.customer_email], subject: `Your VK VASTRAM bill ${order.order_number}`, html }),
+    });
+    return response.ok;
+  } catch {
+    console.warn('[counter-bill-email] could not send');
+    return false;
+  }
+}
+
 async function dispatchCustomerOrderEmail(orderId: string): Promise<void> {
   if (!db || !process.env.RESEND_API_KEY || !process.env.RESEND_FROM_EMAIL) return;
   const baseUrl = String(process.env.SITE_URL || process.env.APP_URL || '').replace(/\/$/, '');
@@ -3763,8 +3802,14 @@ const orderPayload = {
       });
       const qr: any = await qrResponse.json().catch(() => ({}));
       if (!qrResponse.ok || !qr?.id) {
-        console.error('[counter-sale] Razorpay QR creation failed', qr?.error?.description || qrResponse.status);
-        res.status(502).json({ success: false, error: 'Could not create the payment QR. The bill was not saved. Please try again.' });
+        const reason = String(qr?.error?.description || `Razorpay responded with status ${qrResponse.status}`);
+        console.error('[counter-sale] Razorpay QR creation failed:', reason);
+        // Release the reserved stock straight away instead of waiting for the 30-minute hold.
+        await (db as any).rpc('abandon_unpaid_order', { p_order_id: order.id, p_reason: 'Counter bill cancelled: payment QR could not be created' });
+        res.status(502).json({
+          success: false,
+          error: `The payment QR could not be created: ${reason}. The bill was not saved and the items were released.`,
+        });
         return;
       }
       const { error: paymentError } = await db.from('payments').insert({
@@ -3784,14 +3829,18 @@ const orderPayload = {
         updated_at: new Date().toISOString(),
       }).eq('id', order.id);
 
-      const baseUrl = String(process.env.SITE_URL || process.env.APP_URL || '').replace(/\/$/, '');
+      const siteBase = String(process.env.SITE_URL || process.env.APP_URL || `${req.protocol}://${req.get('host')}`).replace(/\/$/, '');
       const billPath = `/bill/${encodeURIComponent(order.order_number)}?k=${billSignature(order.order_number)}`;
+      const billUrl = `${siteBase}${billPath}`;
+      const emailed = email ? await sendCounterBillEmail(order.id, billUrl, qr.image_url || null) : false;
       res.json({
         success: true,
         orderNumber: order.order_number,
         total: Number(order.total_amount),
         qrImageUrl: qr.image_url || null,
-        billUrl: baseUrl ? `${baseUrl}${billPath}` : billPath,
+        billUrl,
+        emailed,
+        customerEmail: email || null,
         customerPhone: phone,
         customerName: name,
       });

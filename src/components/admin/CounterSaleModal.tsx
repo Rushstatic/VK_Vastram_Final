@@ -5,7 +5,7 @@ import { buildWhatsAppLink } from '../../lib/reviewShare';
 interface VariantRow { id: string; sku: string; variant_name: string; color: string | null; stock_quantity: number; reserved_quantity: number; is_active: boolean }
 interface ProductRow { id: string; name: string; sku: string; price: number; product_variants: VariantRow[] }
 interface CartLine { productId: string; name: string; variantId: string; label: string; price: number; quantity: number; max: number }
-interface Result { orderNumber: string; total: number; qrImageUrl: string | null; billUrl: string; customerPhone: string; customerName: string }
+interface Result { orderNumber: string; total: number; qrImageUrl: string | null; billUrl: string; customerPhone: string; customerName: string; emailed?: boolean; customerEmail?: string | null }
 
 const money = (n: number) => `₹${Number(n || 0).toLocaleString('en-IN')}`;
 
@@ -77,8 +77,13 @@ export const CounterSaleModal: React.FC<{ onClose: () => void }> = ({ onClose })
         }),
       });
       const data = await res.json();
-      if (res.ok && data.success) setResult(data);
-      else setMessage(data.error || 'Could not create the bill.');
+      if (res.ok && data.success) {
+        // Always share a full link, even if the server returned a relative one.
+        const billUrl = String(data.billUrl || '').startsWith('http') ? data.billUrl : `${window.location.origin}${data.billUrl}`;
+        setResult({ ...data, billUrl });
+      } else {
+        setMessage(data.error || 'Could not create the bill.');
+      }
     } catch {
       setMessage('Could not reach the server. Check your connection.');
     } finally {
@@ -105,6 +110,11 @@ export const CounterSaleModal: React.FC<{ onClose: () => void }> = ({ onClose })
           <div className="p-6 text-center space-y-4">
             <p className="font-serif text-2xl">Bill {result.orderNumber} is ready</p>
             <p className="text-sm text-[#57534E]">Total {money(result.total)}. The customer scans the QR to pay. Payment is confirmed automatically.</p>
+            {result.customerEmail && (
+              <p className={`text-sm ${result.emailed ? 'text-[#2F5D3A]' : 'text-[#78281F]'}`}>
+                {result.emailed ? `Bill emailed to ${result.customerEmail}.` : `The bill could not be emailed to ${result.customerEmail}. Send the WhatsApp link instead.`}
+              </p>
+            )}
             {result.qrImageUrl && <img src={result.qrImageUrl} alt={`UPI QR for ${money(result.total)}`} className="mx-auto w-64 h-64 object-contain bg-white p-2 rounded-xl" />}
             <div className="flex flex-col sm:flex-row gap-3 justify-center">
               <a href={whatsappLink} target="_blank" rel="noopener noreferrer" className="px-5 py-3 rounded-full bg-[#25D366] text-white text-sm">Send bill on WhatsApp</a>

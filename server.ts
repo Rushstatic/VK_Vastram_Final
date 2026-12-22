@@ -1895,6 +1895,38 @@ const orderPayload = {
         return;
       }
 
+      // Counter sale paid by UPI QR: match the QR to its order, check the amount, then reconcile.
+      if (eventType === 'qr_code.credited') {
+        try {
+          const qrId = String(event.payload?.qr_code?.entity?.id || '');
+          const paymentEntity = event.payload?.payment?.entity || {};
+          const paymentId = String(paymentEntity.id || '');
+          const providerOrderId = `qr:${qrId}`;
+          if (!qrId || !paymentId || !supabaseAdmin) { res.json({ success: true, ignored: true }); return; }
+          const { data: attempt } = await supabaseAdmin.from('payments').select('order_id,amount').eq('provider_order_id', providerOrderId).maybeSingle();
+          if (!attempt) { res.json({ success: true, ignored: true }); return; }
+          if (Number(paymentEntity.amount || 0) !== Math.round(Number(attempt.amount) * 100)) {
+            console.error(`[qr-webhook] amount mismatch for QR ${qrId}; order needs review`);
+            res.json({ success: true, flagged: true });
+            return;
+          }
+          const alreadyPaid = await isOrderPaymentCaptured(attempt.order_id);
+          const { data: result, error } = await (supabaseAdmin as any).rpc('reconcile_captured_payment_for_order', {
+            p_order_id: attempt.order_id,
+            p_provider_order_id: providerOrderId,
+            p_provider_payment_id: paymentId,
+            p_provider_signature: null,
+          });
+          if (error || result?.success !== true) throw error || new Error(result?.error || 'reconciliation failed');
+          if (!alreadyPaid) void notifyOrderConfirmed(attempt.order_id);
+          res.json({ success: true });
+        } catch {
+          console.error('[qr-webhook] reconciliation failed; Razorpay will retry');
+          res.status(500).json({ success: false });
+        }
+        return;
+      }
+
       // 2. Authoritative Database Idempotency Check via UNIQUE(event_id)
       if (processedWebhookEventIds.has(eventId)) {
         res.status(200).json({ status: 'already_processed', eventId });
@@ -3645,6 +3677,165 @@ const orderPayload = {
     } catch {
       console.error('[store-reviews] submit failed');
       res.status(500).json({ success: false, error: 'Could not save your review. Please try again.' });
+    }
+  });
+
+  // ---------------------------------------------------------------------------
+  // COUNTER SALES (admin billing counter). Staff build the bill; the customer pays by UPI QR for the exact
+  // amount. The order uses the same database function as the website (stock, GST, invoice numbers).
+  // ---------------------------------------------------------------------------
+  const COUNTER_HOLD_MINUTES = 30;
+  const billSecret = () => process.env.BILL_SECRET || process.env.SUPABASE_SERVICE_ROLE_KEY || 'vk-bill-secret';
+  const billSignature = (orderNumber: string) =>
+    crypto.createHmac('sha256', billSecret()).update(orderNumber).digest('base64url').slice(0, 32);
+  const verifyBillSignature = (orderNumber: string, signature: string) => {
+    const expected = billSignature(orderNumber);
+    return signature.length === expected.length && crypto.timingSafeEqual(Buffer.from(signature), Buffer.from(expected));
+  };
+  const razorpayAuth = () => `Basic ${Buffer.from(`${RAZORPAY_KEY_ID}:${RAZORPAY_KEY_SECRET}`).toString('base64')}`;
+
+  app.post('/api/admin/counter-sales', authenticateUser, async (req: AuthenticatedRequest, res: Response) => {
+    try {
+      if (!(await checkAdminRole(req.user?.id))) { res.status(403).json({ success: false, error: 'Admin access required.' }); return; }
+      if (!db || !RAZORPAY_KEY_ID || !RAZORPAY_KEY_SECRET) { res.status(503).json({ success: false, error: 'Counter payments are not configured.' }); return; }
+      const body = req.body || {};
+      const name = String(body.customerName || '').trim().replace(/[<>]/g, '').slice(0, 80);
+      const phone = String(body.customerPhone || '').replace(/\D/g, '').slice(-10);
+      const email = String(body.customerEmail || '').trim().toLowerCase();
+      if (!name) { res.status(400).json({ success: false, error: 'Please enter the customer name.' }); return; }
+      if (phone.length !== 10) { res.status(400).json({ success: false, error: 'Please enter a 10-digit WhatsApp number.' }); return; }
+      if (email && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) { res.status(400).json({ success: false, error: 'The email address looks incorrect.' }); return; }
+
+      let items;
+      try { items = validateOrderLines(body.items); }
+      catch (err: any) { res.status(400).json({ success: false, error: err?.message || 'Please add products to the bill.' }); return; }
+
+      const storeAddress = await getStorePickupAddress();
+      const orderNumber = `VKV-${new Date().toISOString().slice(2, 7).replace('-', '')}-${crypto.randomBytes(4).toString('hex').toUpperCase()}`;
+      const snapshot = {
+        fulfillmentMethod: 'store_pickup',
+        recipientName: name,
+        phone,
+        email: email || undefined,
+        addressLine1: storeAddress,
+        city: 'Store pickup',
+        state: 'Store pickup',
+        pincode: '000000',
+      };
+      await sweepUnpaidOrders();
+      const created = await invokeCheckedRpc(db, 'create_order_with_inventory_reservation', {
+        p_order: {
+          order_number: orderNumber,
+          user_id: null,
+          customer_name: name,
+          customer_email: email || null,
+          customer_phone: phone,
+          is_guest: true,
+          guest_access_token_hash: crypto.createHash('sha256').update(crypto.randomBytes(24)).digest('hex'),
+          shipping_address_snapshot: snapshot,
+          billing_address_snapshot: snapshot,
+          coupon_code: null,
+          customer_email_for_coupon: email || null,
+          notes: 'Counter sale',
+        },
+        p_items: items,
+        p_payment_method: 'online',
+        p_reservation_minutes: COUNTER_HOLD_MINUTES,
+      }, 'Counter sale creation');
+
+      const { data: order, error: orderError } = await db.from('orders').select('id,order_number,total_amount').eq('id', created.order_id).single();
+      if (orderError || !order) throw orderError || new Error('order not found after creation');
+      const amountPaise = Math.round(Number(order.total_amount) * 100);
+
+      const qrResponse = await fetch('https://api.razorpay.com/v1/payments/qr_codes', {
+        method: 'POST',
+        headers: { Authorization: razorpayAuth(), 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          type: 'upi_qr',
+          name: 'VK VASTRAM',
+          usage: 'single_use',
+          fixed_amount: true,
+          payment_amount: amountPaise,
+          description: `Bill ${order.order_number}`,
+          close_by: Math.floor(Date.now() / 1000) + COUNTER_HOLD_MINUTES * 60,
+          notes: { order_id: order.id, order_number: order.order_number },
+        }),
+      });
+      const qr: any = await qrResponse.json().catch(() => ({}));
+      if (!qrResponse.ok || !qr?.id) {
+        console.error('[counter-sale] Razorpay QR creation failed', qr?.error?.description || qrResponse.status);
+        res.status(502).json({ success: false, error: 'Could not create the payment QR. The bill was not saved. Please try again.' });
+        return;
+      }
+      const { error: paymentError } = await db.from('payments').insert({
+        order_id: order.id,
+        provider: 'razorpay',
+        provider_order_id: `qr:${qr.id}`,
+        amount: order.total_amount,
+        currency: 'INR',
+        status: 'pending',
+      });
+      if (paymentError) throw paymentError;
+      await db.from('orders').update({
+        sales_channel: 'counter',
+        created_by_staff: req.user?.id || null,
+        counter_qr_id: qr.id,
+        counter_qr_image_url: qr.image_url || null,
+        updated_at: new Date().toISOString(),
+      }).eq('id', order.id);
+
+      const baseUrl = String(process.env.SITE_URL || process.env.APP_URL || '').replace(/\/$/, '');
+      const billPath = `/bill/${encodeURIComponent(order.order_number)}?k=${billSignature(order.order_number)}`;
+      res.json({
+        success: true,
+        orderNumber: order.order_number,
+        total: Number(order.total_amount),
+        qrImageUrl: qr.image_url || null,
+        billUrl: baseUrl ? `${baseUrl}${billPath}` : billPath,
+        customerPhone: phone,
+        customerName: name,
+      });
+    } catch (err: any) {
+      console.error('[counter-sale] failed', err?.message || err);
+      res.status(500).json({ success: false, error: 'Could not create the bill. Please try again.' });
+    }
+  });
+
+  // Public bill page data. The signature in the link proves the bill was issued by us; nothing else is exposed.
+  app.get('/api/bills/:orderNumber', async (req: Request, res: Response) => {
+    try {
+      if (!db) { res.status(503).json({ success: false, error: 'Bills are unavailable right now.' }); return; }
+      const orderNumber = String(req.params.orderNumber || '').toUpperCase();
+      const signature = String(req.query.k || '');
+      if (!/^VKV-[0-9A-Z-]{6,40}$/.test(orderNumber) || !verifyBillSignature(orderNumber, signature)) {
+        res.status(404).json({ success: false, error: 'This bill link is not valid.' }); return;
+      }
+      const { data: order } = await db
+        .from('orders')
+        .select('order_number,customer_name,order_status,payment_status,subtotal,discount_amount,shipping_amount,tax_amount,total_amount,created_at,counter_qr_image_url,items:order_items(product_name_snapshot,quantity,total_amount)')
+        .eq('order_number', orderNumber)
+        .maybeSingle();
+      if (!order) { res.status(404).json({ success: false, error: 'This bill link is not valid.' }); return; }
+      const paid = ['captured', 'paid'].includes(String(order.payment_status || '').toLowerCase());
+      res.setHeader('Cache-Control', 'no-store');
+      res.json({
+        success: true,
+        bill: {
+          orderNumber: order.order_number,
+          customerName: order.customer_name,
+          createdAt: order.created_at,
+          paid,
+          cancelled: order.order_status === 'cancelled',
+          subtotal: Number(order.subtotal || 0),
+          discount: Number(order.discount_amount || 0),
+          tax: Number(order.tax_amount || 0),
+          total: Number(order.total_amount || 0),
+          qrImageUrl: paid ? null : order.counter_qr_image_url,
+          items: (order.items || []).map((i: any) => ({ name: i.product_name_snapshot, quantity: i.quantity, amount: Number(i.total_amount || 0) })),
+        },
+      });
+    } catch {
+      res.status(500).json({ success: false, error: 'Could not load the bill.' });
     }
   });
 

@@ -360,3 +360,15 @@ Resumable via migration-state/state.json. Originals are never deleted. Database 
 - Product card showed "Sold out" for the whole card when the currently selected colour had no stock. Now the card is sold out
   only when the whole product has no stock. If the selected colour is out, the card switches to an in-stock colour.
 - Shared buttons: pill shape and a soft gold glow on hover (components/ui/Button.tsx).
+
+---
+# Counter billing (Nov 17) - phase 1
+- Admin > Orders > "New counter bill": pick products/variants (stock shown), customer name, 10-digit WhatsApp number,
+  optional email. Creates a normal order (sales_channel = counter) through the same database function as the website.
+- Razorpay UPI QR for the exact bill amount (single use, 30 minutes). Paid via qr_code.credited webhook, which
+  reconciles the order with the same function as checkout payments. Amount is checked before the order is marked paid.
+- Bill link /bill/<order number>?k=<signature> (HMAC, no login). Shows items, totals, GST and the QR, and updates to
+  "Paid" automatically. Staff send it from the business WhatsApp with the "Send bill on WhatsApp" button (wa.me, no API).
+- Not in phase 1: discounts at the counter, offline mode, invoice PDF attachment, daily totals by payment method.
+- Migration 20261117000001_counter_sales.sql adds sales_channel, created_by_staff, counter_qr_id, counter_qr_image_url.
+- Needs: SITE_URL, BILL_SECRET (optional, recommended), Razorpay QR enabled on the account.

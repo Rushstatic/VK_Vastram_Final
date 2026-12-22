@@ -1,4 +1,5 @@
 import React, { useState, useEffect } from 'react';
+import { CounterSaleModal } from './CounterSaleModal';
 import { AdminReviewCampaign } from './AdminReviewCampaign';
 import * as XLSX from 'xlsx';
 import {
@@ -96,6 +97,7 @@ export const AdminOrders: React.FC = () => {
   const [selectedOrderId, setSelectedOrderId] = useState<string | null>(null);
   const [showDetailsDrawer, setShowDetailsDrawer] = useState(false);
   const [reviewLinkNotice, setReviewLinkNotice] = useState<string | null>(null);
+  const [showCounterSale, setShowCounterSale] = useState(false);
   const [showCancelConfirm, setShowCancelConfirm] = useState(false);
   const [isUpdatingPaymentStatus, setIsUpdatingPaymentStatus] = useState(false);
   const [selectedOrder, setSelectedOrder] = useState<any | null>(null);
@@ -604,6 +606,13 @@ export const AdminOrders: React.FC = () => {
         </div>
       </div>
 
+      <div className="flex justify-end mb-4">
+        <button type="button" onClick={() => setShowCounterSale(true)}
+          className="px-5 py-2.5 rounded-full bg-[#1C1917] text-[#FAF8F5] text-xs uppercase tracking-wider cursor-pointer">
+          New counter bill
+        </button>
+      </div>
+      {showCounterSale && <CounterSaleModal onClose={() => setShowCounterSale(false)} />}
       <AdminReviewCampaign />
       {/* ORDER VIEW TABS: real orders first; unpaid / failed checkouts are kept separate */}
       <div className="space-y-2">

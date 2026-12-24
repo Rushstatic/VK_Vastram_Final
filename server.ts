@@ -228,7 +228,7 @@ async function dispatchOrderStatusEmail(orderId: string, status: string): Promis
 }
 
 /** Emails a counter bill with its link and QR when the customer gave an email. Never blocks the sale. */
-async function sendCounterBillEmail(orderId: string, billUrl: string, qrImageUrl: string | null): Promise<boolean> {
+async function sendCounterBillEmail(orderId: string, billUrl: string, qrImageUrl: string | null, paid = false): Promise<boolean> {
   if (!db || !process.env.RESEND_API_KEY || !process.env.RESEND_FROM_EMAIL) return false;
   try {
     const { data: order } = await db
@@ -245,13 +245,13 @@ async function sendCounterBillEmail(orderId: string, billUrl: string, qrImageUrl
     ).join('');
     const html = `<div style="max-width:600px;margin:0 auto;background:#faf8f5;padding:28px;font-family:Georgia,'Times New Roman',serif;color:#1c1917">
       <p style="margin:0;letter-spacing:5px;color:#b88e3e;font-size:11px;text-align:center">VK VASTRAM</p>
-      <h1 style="font-weight:400;font-size:24px;text-align:center;margin:10px 0 18px">Your bill is ready</h1>
+      <h1 style="font-weight:400;font-size:24px;text-align:center;margin:10px 0 18px">${paid ? 'Thank you, payment received' : 'Your bill is ready'}</h1>
       <p>Dear ${esc(order.customer_name || 'customer')},</p>
       <p>Thank you for shopping with us. Your bill <strong>${esc(order.order_number)}</strong> is below.</p>
       <table style="width:100%;border-collapse:collapse;font-size:14px">${rows}</table>
       <p style="text-align:right;margin:12px 0 0;font-size:16px"><strong>Total ${money(order.total_amount)}</strong> <span style="color:#57534e;font-size:12px">(GST included)</span></p>
-      <p style="text-align:center;margin:26px 0 8px"><a href="${esc(billUrl)}" style="display:inline-block;background:#78281f;color:#faf8f5;text-decoration:none;padding:14px 28px;border-radius:999px;font-size:13px;letter-spacing:1px">View bill and pay</a></p>
-      ${qrImageUrl ? `<p style="text-align:center;margin:18px 0 0;font-size:13px">Or scan this UPI QR with any app:</p><p style="text-align:center"><img src="${esc(qrImageUrl)}" alt="UPI QR" width="220" height="220" style="border-radius:12px" /></p>` : ''}
+      <p style="text-align:center;margin:26px 0 8px"><a href="${esc(billUrl)}" style="display:inline-block;background:#78281f;color:#faf8f5;text-decoration:none;padding:14px 28px;border-radius:999px;font-size:13px;letter-spacing:1px">${paid ? 'View your receipt' : 'View bill and pay'}</a></p>
+      ${qrImageUrl && !paid ? `<p style="text-align:center;margin:18px 0 0;font-size:13px">Or scan this UPI QR with any app:</p><p style="text-align:center"><img src="${esc(qrImageUrl)}" alt="UPI QR" width="220" height="220" style="border-radius:12px" /></p>` : ''}
       <p style="margin-top:26px;font-size:12px;color:#78716c;text-align:center">Questions? Reply to this email. We are happy to help.</p>
     </div>`;
     const response = await fetch('https://api.resend.com/emails', {
@@ -3786,6 +3786,69 @@ const orderPayload = {
       if (orderError || !order) throw orderError || new Error('order not found after creation');
       const amountPaise = Math.round(Number(order.total_amount) * 100);
 
+      // ---- Cash / UPI scanner / past-sale entries: recorded as paid now, no Razorpay step ----
+      const paymentMode = ['cash', 'upi_scanner', 'razorpay_qr'].includes(String(body.paymentMode)) ? String(body.paymentMode) : 'razorpay_qr';
+      if (paymentMode !== 'razorpay_qr') {
+        const soldAtInput = body.soldAt ? new Date(String(body.soldAt)) : null;
+        if (soldAtInput && (Number.isNaN(soldAtInput.getTime()) || soldAtInput.getTime() > Date.now())) {
+          await (db as any).rpc('release_inventory_for_order', { p_order_id: order.id, p_reason: 'Invalid past-sale date; sale not recorded' });
+          res.status(400).json({ success: false, error: 'The sale date must be a valid date in the past.' });
+          return;
+        }
+        const isPastSale = Boolean(soldAtInput);
+        const adjustStock = isPastSale ? Boolean(body.adjustStock) : true;
+        const reference = String(body.paymentReference || '').trim().slice(0, 60) || null;
+        const exhibitionName = String(body.exhibitionName || '').trim().slice(0, 80) || null;
+
+        // Live sales confirm the stock (it leaves the shelf). Past sales either confirm it or just release the hold.
+        const stockStep: any = adjustStock
+          ? await (db as any).rpc('confirm_inventory_sale_for_order', { p_order_id: order.id })
+          : await (db as any).rpc('release_inventory_for_order', { p_order_id: order.id, p_reason: 'Past sale recorded: stock not changed' });
+        if (stockStep.error || stockStep.data?.success === false) throw new Error(stockStep.error?.message || stockStep.data?.error || 'stock step failed');
+
+        const { error: manualPaymentError } = await db.from('payments').insert({
+          order_id: order.id,
+          provider: 'manual',
+          provider_order_id: `manual:${order.order_number}`,
+          provider_payment_id: `${paymentMode}:${reference || order.order_number}`,
+          amount: order.total_amount,
+          currency: 'INR',
+          status: 'captured',
+        });
+        if (manualPaymentError) throw manualPaymentError;
+
+        await db.from('orders').update({
+          payment_status: 'captured',
+          order_status: 'confirmed',
+          sales_channel: exhibitionName ? 'exhibition' : 'counter',
+          created_by_staff: req.user?.id || null,
+          counter_payment_method: paymentMode,
+          counter_payment_reference: reference,
+          exhibition_name: exhibitionName,
+          ...(isPastSale ? { created_at: soldAtInput!.toISOString() } : {}),
+          updated_at: new Date().toISOString(),
+        }).eq('id', order.id);
+
+        const siteBase = String(process.env.SITE_URL || process.env.APP_URL || `${req.protocol}://${req.get('host')}`).replace(/\/$/, '');
+        const billUrl = `${siteBase}/bill/${encodeURIComponent(order.order_number)}?k=${billSignature(order.order_number)}`;
+        const emailed = body.customerEmail ? await sendCounterBillEmail(order.id, billUrl, null, true) : false;
+        res.json({
+          success: true,
+          paid: true,
+          paymentMode,
+          orderNumber: order.order_number,
+          total: Number(order.total_amount),
+          qrImageUrl: null,
+          billUrl,
+          emailed,
+          customerEmail: email || null,
+          customerPhone: phone,
+          customerName: name,
+          stockAdjusted: adjustStock,
+        });
+        return;
+      }
+
       const qrResponse = await fetch('https://api.razorpay.com/v1/payments/qr_codes', {
         method: 'POST',
         headers: { Authorization: razorpayAuth(), 'Content-Type': 'application/json' },
@@ -3806,9 +3869,12 @@ const orderPayload = {
         console.error('[counter-sale] Razorpay QR creation failed:', reason);
         // Release the reserved stock straight away instead of waiting for the 30-minute hold.
         await (db as any).rpc('abandon_unpaid_order', { p_order_id: order.id, p_reason: 'Counter bill cancelled: payment QR could not be created' });
+        const notEnabled = /not found|not enabled|not available|unauthori[sz]ed/i.test(reason);
         res.status(502).json({
           success: false,
-          error: `The payment QR could not be created: ${reason}. The bill was not saved and the items were released.`,
+          error: notEnabled
+            ? 'Razorpay QR payments are not active on this account yet, so the QR cannot be shown. Use Cash or UPI scanner instead. The items were released.'
+            : `The payment QR could not be created: ${reason}. The bill was not saved and the items were released.`,
         });
         return;
       }

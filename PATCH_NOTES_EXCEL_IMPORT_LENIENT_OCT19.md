@@ -380,3 +380,13 @@ Resumable via migration-state/state.json. Originals are never deleted. Database 
 - Bill link is always a full URL (uses SITE_URL, or the request host if SITE_URL is missing).
 - If an email was given, the bill is emailed with the link and QR (Resend). Paid confirmation still uses the existing customer email.
 - Admin screen shows whether the bill was emailed.
+
+---
+# Counter payments: UPI scanner, cash, past exhibition sales (Nov 20)
+- Razorpay QR returned "requested URL not found": QR payments are not active on the Razorpay account. Razorpay must enable it.
+  Until then, use the UPI scanner or Cash option.
+- UPI scanner / Cash: the sale is recorded as paid at once. Stock is confirmed (or, for past sales, only released if "reduce stock" is unticked).
+  A manual payment row is stored with the optional UPI transaction ID.
+- Past sales: enter the sale date (not in the future), the exhibition name, and whether to reduce stock.
+- Receipt email uses "payment received" wording when the bill is already paid.
+- Migration 20261118000001_counter_manual_payments.sql adds counter_payment_method, counter_payment_reference, exhibition_name.

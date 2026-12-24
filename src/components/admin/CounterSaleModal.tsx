@@ -5,7 +5,8 @@ import { buildWhatsAppLink } from '../../lib/reviewShare';
 interface VariantRow { id: string; sku: string; variant_name: string; color: string | null; stock_quantity: number; reserved_quantity: number; is_active: boolean }
 interface ProductRow { id: string; name: string; sku: string; price: number; product_variants: VariantRow[] }
 interface CartLine { productId: string; name: string; variantId: string; label: string; price: number; quantity: number; max: number }
-interface Result { orderNumber: string; total: number; qrImageUrl: string | null; billUrl: string; customerPhone: string; customerName: string; emailed?: boolean; customerEmail?: string | null }
+interface Result { orderNumber: string; total: number; qrImageUrl: string | null; billUrl: string; customerPhone: string; customerName: string; emailed?: boolean; customerEmail?: string | null; paid?: boolean; paymentMode?: string }
+type PaymentMode = 'upi_scanner' | 'cash' | 'razorpay_qr';
 
 const money = (n: number) => `₹${Number(n || 0).toLocaleString('en-IN')}`;
 
@@ -20,6 +21,13 @@ export const CounterSaleModal: React.FC<{ onClose: () => void }> = ({ onClose })
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState('');
   const [result, setResult] = useState<Result | null>(null);
+  const [paymentMode, setPaymentMode] = useState<PaymentMode>('upi_scanner');
+  const [paymentReference, setPaymentReference] = useState('');
+  const [isPastSale, setIsPastSale] = useState(false);
+  const [soldAt, setSoldAt] = useState('');
+  const [adjustStock, setAdjustStock] = useState(false);
+  const [exhibitionName, setExhibitionName] = useState('');
+  const today = new Date().toISOString().slice(0, 10);
 
   useEffect(() => {
     supabase.from('products')
@@ -63,6 +71,8 @@ export const CounterSaleModal: React.FC<{ onClose: () => void }> = ({ onClose })
     if (cart.length === 0) return setMessage('Add at least one product to the bill.');
     if (!customerName.trim()) return setMessage('Please enter the customer name.');
     if (customerPhone.replace(/\D/g, '').length < 10) return setMessage('Please enter the 10-digit WhatsApp number.');
+    if (isPastSale && !soldAt) return setMessage('Please enter the date of the past sale.');
+    if (isPastSale && !exhibitionName.trim()) return setMessage('Please enter the exhibition or event name for this past sale.');
     setBusy(true);
     setMessage('');
     const { data: session } = await supabase.auth.getSession();
@@ -73,6 +83,11 @@ export const CounterSaleModal: React.FC<{ onClose: () => void }> = ({ onClose })
         headers: { 'Content-Type': 'application/json', ...(token ? { Authorization: `Bearer ${token}` } : {}) },
         body: JSON.stringify({
           customerName, customerPhone, customerEmail,
+          paymentMode,
+          paymentReference,
+          exhibitionName,
+          soldAt: isPastSale && soldAt ? new Date(`${soldAt}T12:00:00`).toISOString() : undefined,
+          adjustStock: isPastSale ? adjustStock : true,
           items: cart.map((l) => ({ product: { id: l.productId }, variantId: l.variantId, quantity: l.quantity })),
         }),
       });
@@ -108,14 +123,18 @@ export const CounterSaleModal: React.FC<{ onClose: () => void }> = ({ onClose })
 
         {result ? (
           <div className="p-6 text-center space-y-4">
-            <p className="font-serif text-2xl">Bill {result.orderNumber} is ready</p>
-            <p className="text-sm text-[#57534E]">Total {money(result.total)}. The customer scans the QR to pay. Payment is confirmed automatically.</p>
+            <p className="font-serif text-2xl">{result.paid ? 'Payment recorded' : 'Bill'} {result.orderNumber}</p>
+            <p className="text-sm text-[#57534E]">
+              {result.paid
+                ? `${money(result.total)} received by ${result.paymentMode === 'cash' ? 'cash' : 'UPI scanner'}. The bill is marked paid.`
+                : `Total ${money(result.total)}. The customer scans the QR to pay. Payment is confirmed automatically.`}
+            </p>
             {result.customerEmail && (
               <p className={`text-sm ${result.emailed ? 'text-[#2F5D3A]' : 'text-[#78281F]'}`}>
                 {result.emailed ? `Bill emailed to ${result.customerEmail}.` : `The bill could not be emailed to ${result.customerEmail}. Send the WhatsApp link instead.`}
               </p>
             )}
-            {result.qrImageUrl && <img src={result.qrImageUrl} alt={`UPI QR for ${money(result.total)}`} className="mx-auto w-64 h-64 object-contain bg-white p-2 rounded-xl" />}
+            {!result.paid && result.qrImageUrl && <img src={result.qrImageUrl} alt={`UPI QR for ${money(result.total)}`} className="mx-auto w-64 h-64 object-contain bg-white p-2 rounded-xl" />}
             <div className="flex flex-col sm:flex-row gap-3 justify-center">
               <a href={whatsappLink} target="_blank" rel="noopener noreferrer" className="px-5 py-3 rounded-full bg-[#25D366] text-white text-sm">Send bill on WhatsApp</a>
               <button type="button" onClick={() => navigator.clipboard?.writeText(result.billUrl)} className="px-5 py-3 rounded-full border border-[#1C1917]/20 text-sm cursor-pointer">Copy bill link</button>
@@ -180,10 +199,53 @@ export const CounterSaleModal: React.FC<{ onClose: () => void }> = ({ onClose })
                   className="w-full border border-[#1C1917]/15 rounded-lg px-3 py-2 text-sm" />
               </div>
 
+              <div className="bg-white rounded-xl p-4 space-y-3">
+                <p className="text-xs uppercase tracking-wider text-[#78716C]">How was it paid?</p>
+                <div className="grid grid-cols-3 gap-2">
+                  {([
+                    { v: 'upi_scanner', l: 'UPI scanner' },
+                    { v: 'cash', l: 'Cash' },
+                    { v: 'razorpay_qr', l: 'Online QR' },
+                  ] as Array<{ v: PaymentMode; l: string }>).map((opt) => (
+                    <button key={opt.v} type="button" onClick={() => setPaymentMode(opt.v)}
+                      className={`py-2 rounded-full text-xs border cursor-pointer ${paymentMode === opt.v ? 'bg-[#1C1917] text-[#FAF8F5] border-[#1C1917]' : 'border-[#1C1917]/15'}`}>
+                      {opt.l}
+                    </button>
+                  ))}
+                </div>
+                {paymentMode !== 'razorpay_qr' && (
+                  <input value={paymentReference} onChange={(e) => setPaymentReference(e.target.value)}
+                    placeholder={paymentMode === 'upi_scanner' ? 'UPI transaction ID (optional)' : 'Receipt note (optional)'}
+                    className="w-full border border-[#1C1917]/15 rounded-lg px-3 py-2 text-sm" />
+                )}
+                {paymentMode === 'razorpay_qr' && (
+                  <p className="text-[11px] text-[#78716C]">Shows a Razorpay QR. This needs QR payments to be active on the Razorpay account.</p>
+                )}
+              </div>
+
+              <div className="bg-white rounded-xl p-4 space-y-3">
+                <input value={exhibitionName} onChange={(e) => setExhibitionName(e.target.value)} placeholder="Exhibition or event name (optional)"
+                  className="w-full border border-[#1C1917]/15 rounded-lg px-3 py-2 text-sm" />
+                <label className="flex items-center gap-2 text-sm cursor-pointer">
+                  <input type="checkbox" checked={isPastSale} onChange={(e) => setIsPastSale(e.target.checked)} />
+                  This is a past sale (entering an earlier sale)
+                </label>
+                {isPastSale && (
+                  <div className="space-y-2 pl-6">
+                    <input type="date" value={soldAt} max={today} onChange={(e) => setSoldAt(e.target.value)}
+                      className="w-full border border-[#1C1917]/15 rounded-lg px-3 py-2 text-sm" />
+                    <label className="flex items-start gap-2 text-xs text-[#57534E] cursor-pointer">
+                      <input type="checkbox" className="mt-0.5" checked={adjustStock} onChange={(e) => setAdjustStock(e.target.checked)} />
+                      Reduce stock for these items. Leave unticked if the stock was already removed at the time of the sale.
+                    </label>
+                  </div>
+                )}
+              </div>
+
               {message && <p role="status" className="text-sm text-[#78281F]">{message}</p>}
               <button type="button" onClick={createBill} disabled={busy || cart.length === 0}
                 className="w-full py-3.5 rounded-full bg-[#1C1917] text-[#FAF8F5] text-sm tracking-wide disabled:opacity-50 cursor-pointer">
-                {busy ? 'Creating bill...' : `Create bill and show QR · ${money(total)}`}
+                {busy ? 'Saving...' : paymentMode === 'razorpay_qr' ? `Create bill and show QR · ${money(total)}` : `Record ${paymentMode === 'cash' ? 'cash' : 'UPI'} payment · ${money(total)}`}
               </button>
             </section>
           </div>

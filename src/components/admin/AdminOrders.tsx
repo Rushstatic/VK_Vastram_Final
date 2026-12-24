@@ -179,7 +179,10 @@ export const AdminOrders: React.FC = () => {
           const sellerStateCode = /^\d{2}/.test(sellerGstin) ? sellerGstin.slice(0, 2) : '27'; // VK VASTRAM seller location: Maharashtra; configure GSTIN in Admin Settings for statutory validation.
           const destinationStateRaw = String(valueOf(shipping, 'state', 'province') || '').trim().toLowerCase().replace(/^in[- ]/, '').replace(/,.*$/, '').trim();
           const stateCodes: Record<string, string> = { 'jammu and kashmir': '01', 'himachal pradesh': '02', punjab: '03', chandigarh: '04', uttarakhand: '05', haryana: '06', delhi: '07', rajasthan: '08', 'uttar pradesh': '09', bihar: '10', sikkim: '11', 'arunachal pradesh': '12', nagaland: '13', manipur: '14', mizoram: '15', tripura: '16', meghalaya: '17', assam: '18', 'west bengal': '19', jharkhand: '20', odisha: '21', chhattisgarh: '22', 'madhya pradesh': '23', gujarat: '24', 'dadra and nagar haveli and daman and diu': '26', maharashtra: '27', mh: '27', andhra: '37', 'andhra pradesh': '37', karnataka: '29', goa: '30', lakshadweep: '31', kerala: '32', 'tamil nadu': '33', puducherry: '34', 'andaman and nicobar islands': '35', telangana: '36', ladakh: '38' };
-          const destinationCode = /^\d{2}$/.test(destinationStateRaw) ? destinationStateRaw : stateCodes[destinationStateRaw] || '';
+          // Counter/exhibition bills use the shop as the pickup/supply location;
+          // mirror invoiceTax.ts so Excel and printed invoices classify local GST identically.
+          const isShopPickup = destinationStateRaw === 'store pickup';
+          const destinationCode = isShopPickup ? sellerStateCode : (/^\d{2}$/.test(destinationStateRaw) ? destinationStateRaw : stateCodes[destinationStateRaw] || '');
           const interstateKnown = Boolean(sellerStateCode && destinationCode);
           const taxType = interstateKnown ? (sellerStateCode === destinationCode ? 'CGST/SGST' : 'IGST') : 'UNKNOWN — CHECK GSTIN/STATE';
           const savedCgst = metadata.cgstAmountSnapshot ?? metadata.cgst_amount_snapshot;
@@ -204,7 +207,7 @@ export const AdminOrders: React.FC = () => {
             'Shipping': Number(valueOf(o, 'shippingAmount', 'shipping_amount', 'shipping_cost') || 0),
             'Taxes': gstAmount ?? '',
             'Total': Number(valueOf(o, 'totalAmount', 'total_amount', 'total') || 0),
-            'Discount Code': valueOf(o, 'couponCode', 'coupon_code'),
+            'Discount Code': valueOf(o, 'couponCode', 'coupon_code') || (Number(valueOf(o, 'discountAmount', 'discount_amount') || 0) > 0 && String(valueOf(o, 'salesChannel', 'sales_channel') || '').toLowerCase() !== 'web' ? 'COUNTER DISCOUNT' : ''),
             'Discount Amount': Number(valueOf(o, 'discountAmount', 'discount_amount') || 0),
             'Shipping Method': valueOf(o, 'courierName', 'courier_name') || 'Manual Courier',
             'Created at': valueOf(o, 'createdAt', 'created_at'),
@@ -244,10 +247,10 @@ export const AdminOrders: React.FC = () => {
             'Refunded Amount': refundedAmount,
             'Vendor': 'VK VASTRAM',
             'Outstanding Balance': ['pending','cod_pending'].includes(paymentStatus) ? Number(valueOf(o, 'totalAmount','total_amount','total') || 0) : 0,
-            'Employee': '', 'Location': '', 'Device ID': '',
+            'Employee': valueOf(o, 'createdByStaff', 'created_by_staff'), 'Location': valueOf(o, 'exhibitionName', 'exhibition_name'), 'Device ID': '',
             'Id': valueOf(o, 'id'),
-            'Tags': valueOf(o, 'courierName','courier_name') ? 'manual-courier' : '',
-            'Risk Level': '', 'Source': 'online-store', 'Lineitem discount': '',
+            'Tags': [valueOf(o, 'salesChannel', 'sales_channel'), valueOf(o, 'courierName','courier_name') ? 'manual-courier' : ''].filter(Boolean).join(','),
+            'Risk Level': '', 'Source': valueOf(o, 'salesChannel', 'sales_channel') || 'online-store', 'Lineitem discount': Number(valueOf(metadata, 'lineDiscountAmount', 'line_discount_amount') || 0),
             'Tax Type': taxType,
             'CGST Rate': cgstRate, 'CGST Amount': cgstAmount,
             'SGST Rate': sgstRate, 'SGST Amount': sgstAmount,
@@ -258,7 +261,7 @@ export const AdminOrders: React.FC = () => {
             'Billing Province Name': valueOf(billing, 'state','province'),
             'Shipping Province Name': valueOf(shipping, 'state','province'),
             'Payment ID': valueOf(o.payment, 'providerPaymentId','provider_payment_id'),
-            'Payment Terms Name': paymentMethod === 'cod' ? 'Cash on Delivery' : 'Prepaid',
+            'Payment Terms Name': paymentMethod === 'cod' ? 'Cash on Delivery' : paymentMethod === 'manual' ? 'Cash / UPI' : 'Prepaid',
             'Next Payment Due At': '', 'Payment References': valueOf(o.payment, 'providerPaymentId','provider_payment_id'),
             'Status ': orderStatus === 'cancelled' ? 'cancelled' : orderStatus === 'delivered' ? 'closed' : 'open'
           };
@@ -312,7 +315,7 @@ export const AdminOrders: React.FC = () => {
     const escapeHtml = (v: unknown) => String(v ?? '').replace(/[&<>"']/g, (c) => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c] || c));
     const money = (v: unknown) => `₹${(Number(v) || 0).toLocaleString('en-IN', {minimumFractionDigits:2, maximumFractionDigits:2})}`;
     const gstRowsHtml = buildInvoiceTaxRows(items, storeSettings?.gstin, address.state, tax);
-    const itemRows = items.map((it: any) => `<tr><td>${escapeHtml(it.productName || it.product_name || it.name || 'Item')}</td><td>${escapeHtml(it.sku || '')}</td><td>${Number(it.quantity || 1)}</td><td>${money(it.unitPrice ?? it.unit_price ?? it.price)}</td><td>${money((Number(it.unitPrice ?? it.unit_price ?? it.price)||0)*(Number(it.quantity)||1))}</td></tr>`).join('');
+    const itemRows = items.map((it: any) => { const metadata = it.productMetadata || it.product_metadata_snapshot || {}; const lineTotal = it.totalAmount ?? it.total_amount ?? metadata.lineFinalTotal ?? ((Number(it.unitPrice ?? it.unit_price ?? it.price)||0)*(Number(it.quantity)||1)); return `<tr><td>${escapeHtml(it.productName || it.product_name || it.name || 'Item')}</td><td>${escapeHtml(it.sku || '')}</td><td>${Number(it.quantity || 1)}</td><td>${money(it.unitPrice ?? it.unit_price ?? it.price)}</td><td>${money(lineTotal)}</td></tr>`; }).join('');
     const sellerName = escapeHtml(storeSettings?.storeName || 'VK VASTRAM');
     const sellerAddress = escapeHtml(storeSettings?.studioAddress || '');
     const sellerGstin = escapeHtml(storeSettings?.gstin || '');
@@ -840,7 +843,7 @@ export const AdminOrders: React.FC = () => {
 
                     {/* Payment Method */}
                     <td className="px-4 py-3.5 text-[11px] text-[#57534E] font-medium uppercase tracking-wide">
-                      {ord.paymentMethod === 'cod' ? 'Cash on Delivery' : 'Razorpay Online'}
+                      {ord.paymentMethod === 'cod' ? 'Cash on Delivery' : ord.paymentMethod === 'manual' ? 'Cash / UPI' : 'Razorpay Online'}
                     </td>
 
                     {/* Payment Status */}
@@ -876,7 +879,7 @@ export const AdminOrders: React.FC = () => {
                           <div className="space-y-4">
                             <div className="grid grid-cols-2 md:grid-cols-4 gap-3">
                               <div className="p-3 border border-[#1C1917]/10 bg-white rounded-xs"><p className="text-[10px] uppercase tracking-wider text-[#78716C]">Order Total</p><p className="mt-1 text-lg font-bold text-[#78281F] tabular-nums">{formatPrice(selectedOrder.totalAmount)}</p></div>
-                              <div className="p-3 border border-[#1C1917]/10 bg-white rounded-xs"><p className="text-[10px] uppercase tracking-wider text-[#78716C]">Payment</p><p className="mt-1 font-semibold text-[#1C1917]">{String(selectedOrder.paymentStatus || 'pending').replaceAll('_', ' ')}</p><p className="text-[10px] text-[#78716C]">{selectedOrder.paymentMethod === 'cod' ? 'Cash on Delivery' : 'Online payment'}</p></div>
+                              <div className="p-3 border border-[#1C1917]/10 bg-white rounded-xs"><p className="text-[10px] uppercase tracking-wider text-[#78716C]">Payment</p><p className="mt-1 font-semibold text-[#1C1917]">{String(selectedOrder.paymentStatus || 'pending').replaceAll('_', ' ')}</p><p className="text-[10px] text-[#78716C]">{selectedOrder.paymentMethod === 'cod' ? 'Cash on Delivery' : selectedOrder.paymentMethod === 'manual' ? 'Cash / UPI' : 'Online payment'}</p></div>
                               <div className="p-3 border border-[#1C1917]/10 bg-white rounded-xs"><p className="text-[10px] uppercase tracking-wider text-[#78716C]">Fulfillment</p><p className="mt-1 font-semibold text-[#1C1917]">{String(selectedOrder.orderStatus || 'pending').replaceAll('_', ' ')}</p></div>
                               <div className="p-3 border border-[#1C1917]/10 bg-white rounded-xs"><p className="text-[10px] uppercase tracking-wider text-[#78716C]">Customer</p><p className="mt-1 font-semibold text-[#1C1917]">{selectedOrder.customerName || 'Customer'}</p><p className="text-[10px] text-[#78716C]">{selectedOrder.customerPhone || selectedOrder.customerEmail || ''}</p></div>
                             </div>
@@ -1501,7 +1504,7 @@ export const AdminOrders: React.FC = () => {
         <div className="fixed inset-0 z-[70] flex items-center justify-center bg-[#1C1917]/65 p-4" role="dialog" aria-modal="true" aria-labelledby="cancel-order-title">
           <div className="w-full max-w-lg bg-[#FAF8F5] border border-rose-200 rounded-sm shadow-2xl p-6 space-y-4">
             <div className="flex items-start gap-3"><AlertCircle className="w-6 h-6 text-rose-600 shrink-0"/><div><h2 id="cancel-order-title" className="font-serif text-xl text-[#1C1917]">Cancel order {selectedOrder.orderNumber}?</h2><p className="mt-1 text-sm text-[#57534E]">This action will update the customer-visible order status and reconcile inventory.</p></div></div>
-            <div className="bg-white border border-[#1C1917]/10 p-3 text-sm space-y-1"><p><strong>Order total:</strong> {formatPrice(selectedOrder.totalAmount)}</p><p><strong>Payment:</strong> {selectedOrder.paymentMethod === 'cod' ? 'Cash on Delivery' : 'Online'} · {String(selectedOrder.paymentStatus || 'pending').replaceAll('_', ' ')}</p>{['captured','cod_collected','cod_settled'].includes(String(selectedOrder.paymentStatus)) ? <p className="text-rose-700 font-medium">Payment follow-up will be flagged as pending. This action does not automatically refund money.</p> : <p className="text-[#57534E]">No payment refund is recorded for this pending payment.</p>}</div>
+            <div className="bg-white border border-[#1C1917]/10 p-3 text-sm space-y-1"><p><strong>Order total:</strong> {formatPrice(selectedOrder.totalAmount)}</p><p><strong>Payment:</strong> {selectedOrder.paymentMethod === 'cod' ? 'Cash on Delivery' : selectedOrder.paymentMethod === 'manual' ? 'Cash / UPI' : 'Online'} · {String(selectedOrder.paymentStatus || 'pending').replaceAll('_', ' ')}</p>{['captured','cod_collected','cod_settled'].includes(String(selectedOrder.paymentStatus)) ? <p className="text-rose-700 font-medium">Payment follow-up will be flagged as pending. This action does not automatically refund money.</p> : <p className="text-[#57534E]">No payment refund is recorded for this pending payment.</p>}</div>
             <p className="text-xs text-[#78716C]">Cancellation is only available before dispatch. Once confirmed, stock reconciliation and the audit event are handled by the database transaction.</p>
             <div className="flex justify-end gap-2"><button type="button" onClick={() => setShowCancelConfirm(false)} className="px-4 py-2 border border-[#1C1917]/20 rounded-xs text-sm">Keep order</button><button type="button" disabled={isUpdatingStatus} onClick={() => void handleStatusTransition('cancelled')} className="px-4 py-2 bg-rose-600 text-white rounded-xs text-sm font-semibold disabled:opacity-50">{isUpdatingStatus ? 'Cancelling…' : 'Confirm cancellation'}</button></div>
           </div>
